@@ -292,7 +292,8 @@ async function startHarvest() {
 
   document.getElementById('hdr_cnt').innerText = CURRENT_VIEW.length;
   document.getElementById('db_cnt').innerText = CURRENT_VIEW.length;
-  setTimeout(() => switchTab('tab_db'), 800);
+  renderLeads();
+  setTimeout(() => { renderLeads(); switchTab('tab_db'); }, 800);
 }
 
 function renderLeads() {
