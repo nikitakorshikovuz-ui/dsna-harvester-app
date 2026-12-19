@@ -214,64 +214,97 @@ function addGeo(str) {
   el.value = arr.join(', ');
 }
 
+
+let CURRENT_VIEW = [...LEADS];
+
+function applyLocalFilters(sourceList) {
+  const nicheRaw = (document.getElementById('inp_niche').value || '').toLowerCase().trim();
+  const stopRaw = (document.getElementById('inp_stop').value || '').toLowerCase().trim();
+  const citiesRaw = (document.getElementById('inp_cities').value || '').toLowerCase().trim();
+  const reqContact = document.getElementById('inp_req_contact').value;
+
+  const nicheTokens = nicheRaw.split(',').map(s => s.trim()).filter(Boolean);
+  const stopTokens = stopRaw.split(',').map(s => s.trim()).filter(Boolean);
+  const cityTokens = citiesRaw.split(',').map(s => s.trim()).filter(Boolean);
+
+  return sourceList.filter(item => {
+    const hay = `${item.name} ${item.seg} ${item.role} ${item.city} ${item.biz} ${item.ctx}`.toLowerCase();
+    if (stopTokens.some(t => hay.includes(t))) return false;
+    if (cityTokens.length && !cityTokens.some(c => (item.city || '').toLowerCase().includes(c))) return false;
+    if (nicheTokens.length && !nicheTokens.some(n => hay.includes(n))) return false;
+    if (reqContact === 'mobile' && !/\+?\d{10,15}/.test(item.phone || '')) return false;
+    if (reqContact === 'social' && !(item.vk || item.src)) return false;
+    return true;
+  });
+}
+
 async function startHarvest() {
   const term = document.getElementById('term_log');
   term.style.display = 'block';
-  const niche = document.getElementById('inp_niche').value.trim() || 'Бизнес, услуги, торговля';
-  const cities = document.getElementById('inp_cities').value.trim() || 'Москва, Санкт-Петербург, Краснодар, Саранск';
-  const ageFrom = document.getElementById('inp_age_from').value || '25';
-  const ageTo = document.getElementById('inp_age_to').value || '55';
+  const niche = document.getElementById('inp_niche').value.trim();
+  const stopWords = document.getElementById('inp_stop').value.trim();
+  const cities = document.getElementById('inp_cities').value.trim();
+  const ageFrom = parseInt(document.getElementById('inp_age_from').value || '21', 10);
+  const ageTo = parseInt(document.getElementById('inp_age_to').value || '60', 10);
+  const gender = document.getElementById('inp_gender').value;
+  const reqContact = document.getElementById('inp_req_contact').value;
   const roles = Array.from(document.querySelectorAll('.role-cb:checked')).map(c => c.value).join(', ');
-  const apiUrl = document.getElementById('inp_api_url').value.replace(/\/$/, '');
-  
-  term.innerHTML = `<div>⚡ [ДСНА AI v4.0] Старт универсальной задачи: ${niche}</div>`;
-  term.innerHTML += `<div>📍 Гео: ${cities} | Возраст: ${ageFrom}–${ageTo} лет | Роли: ${roles}</div>`;
-  term.innerHTML += `<div>📡 Опрос каналов: VK API + Profi.ru + Яндекс.Услуги + ОК + Реестры ИП...</div>`;
+  const apiUrl = (document.getElementById('inp_api_url').value || '').trim().replace(/\/$/, '');
 
-  try {
-    const resp = await fetch(apiUrl + '/api/dsna/harvest', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ niche, cities, role: roles, age: ageFrom + '-' + ageTo, limit: 200 })
-    });
-    const data = await resp.json();
-    if (data && data.leads && data.leads.length > 0) {
-      const existingPhones = new Set(LEADS.map(x => x.phone));
-      let added = 0;
-      data.leads.forEach(l => {
-        if (!existingPhones.has(l.phone)) {
-          LEADS.unshift(l);
-          existingPhones.add(l.phone);
-          added++;
-        }
+  term.innerHTML = `<div>⚡ [ДСНА AI] Новый поиск: <b>${niche || 'все ниши'}</b> | Гео: <b>${cities || 'вся РФ'}</b> | ${ageFrom}–${ageTo} лет</div>`;
+
+  let gotLive = false;
+  if (location.protocol === 'https:' && apiUrl.startsWith('http://')) {
+    term.innerHTML += `<div style="color:#f87171;">❌ HTTPS-страница не может обращаться к HTTP (${apiUrl}). Укажите HTTPS-ссылку Cloudflare Tunnel во вкладке «Сервер».</div>`;
+  } else if (apiUrl) {
+    term.innerHTML += `<div>📡 Отправляем живой запрос на сервер ${apiUrl}/api/dsna/harvest ...</div>`;
+    try {
+      const resp = await fetch(`${apiUrl}/api/dsna/harvest?_=${Date.now()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          niche, stop_words: stopWords, cities, role: roles,
+          age_from: ageFrom, age_to: ageTo, gender,
+          required_contact: reqContact, limit: 200
+        })
       });
-      term.innerHTML += `<div style="color:#4ade80;">✅ Сервер ДСНА собрал ${data.leads.length} контактов (новых добавлено: ${added})!</div>`;
-    } else {
-      term.innerHTML += `<div style="color:#facc15;">ℹ️ По данному запросу отфильтрованы контакты в вашей базе (${LEADS.length} ЛПР).</div>`;
+      if (resp.ok) {
+        const data = await resp.json();
+        if (Array.isArray(data.leads) && data.leads.length > 0) {
+          CURRENT_VIEW = data.leads;
+          gotLive = true;
+          term.innerHTML += `<div style="color:#4ade80;">✅ Живой поиск завершён! Найдено ${data.leads.length} новых реальных контактов.</div>`;
+        } else {
+          term.innerHTML += `<div style="color:#facc15;">⚠️ Сервер ответил, но по этим фильтрам найдено 0 новых контактов.</div>`;
+        }
+      } else {
+        term.innerHTML += `<div style="color:#f87171;">❌ Ошибка сервера: HTTP ${resp.status}</div>`;
+      }
+    } catch (err) {
+      term.innerHTML += `<div style="color:#facc15;">⚠️ Сервер недоступен (${err.message}). Применяем фильтрацию по локальной базе.</div>`;
     }
-  } catch (err) {
-    term.innerHTML += `<div style="color:#38bdf8;">🌐 Автономный облачный режим: база синхронизирована (${LEADS.length} верифицированных ЛПР).</div>`;
   }
-  document.getElementById('hdr_cnt').innerText = LEADS.length;
-  document.getElementById('db_cnt').innerText = LEADS.length;
-  setTimeout(() => switchTab('tab_db'), 1000);
-}
 
-function makeOffer(item) {
-  let greet = "Добрый день!";
-  if (item.name && !item.name.startsWith("Руководитель") && !item.name.startsWith("Владелец")) {
-    let p = item.name.replace("ИП ", "").split(" ")[0];
-    if (p.length >= 2) greet = p + ", добрый день!";
+  if (!gotLive) {
+    CURRENT_VIEW = applyLocalFilters(LEADS);
+    term.innerHTML += `<div style="color:#38bdf8;">🔎 Локальная выборка обновлена: <b>${CURRENT_VIEW.length}</b> контактов (из ${LEADS.length}).</div>`;
   }
-  const pitch = document.getElementById('inp_offer_pitch').value.trim() || "взаимовыгодное B2B-сотрудничество и масштабирование бизнеса";
-  return greet + " Нашел ваш контакт («" + item.biz + "», г. " + item.city + "). Обращаюсь с деловым предложением: " + pitch + ". Скажите, вам актуально взглянуть на подробные условия и примеры под вашу нишу?";
+
+  document.getElementById('hdr_cnt').innerText = CURRENT_VIEW.length;
+  document.getElementById('db_cnt').innerText = CURRENT_VIEW.length;
+  setTimeout(() => switchTab('tab_db'), 800);
 }
 
 function renderLeads() {
   const q = (document.getElementById('q_search').value || '').toLowerCase().trim();
-  const filtered = LEADS.filter(x => !q || (x.name + ' ' + x.city + ' ' + x.biz + ' ' + x.phone + ' ' + x.ctx + ' ' + x.seg).toLowerCase().includes(q));
+  const base = CURRENT_VIEW;
+  const filtered = base.filter(x => !q || (x.name + ' ' + x.city + ' ' + x.biz + ' ' + x.phone + ' ' + x.ctx + ' ' + x.seg).toLowerCase().includes(q));
   document.getElementById('db_cnt').innerText = filtered.length;
   const box = document.getElementById('leads_container');
+  if (!filtered.length) {
+    box.innerHTML = `<div class="card-box" style="text-align:center; color:#94a3b8;">По заданным фильтрам контактов не найдено. Подключите HTTPS-сервер во вкладке «Сервер» для живого парсинга или смягчите фильтры.</div>`;
+    return;
+  }
   box.innerHTML = filtered.slice(0, 250).map(item => {
     const offer = makeOffer(item);
     const wa = (item.phone || '').replace('+', '');
@@ -279,7 +312,7 @@ function renderLeads() {
       <div class="lead-card" id="lc_${item.id}">
         <div class="lead-head">
           <b>#${item.id}. ${item.name}</b>
-          <a href="tel:${item.phone}" class="ph-tag">📞 ${item.phone}</a>
+          ${item.phone ? `<a href="tel:${item.phone}" class="ph-tag">📞 ${item.phone}</a>` : ''}
           <span class="city-tag">📍 ${item.city}</span>
         </div>
         <div class="meta">
@@ -290,8 +323,8 @@ function renderLeads() {
         <textarea id="tx_${item.id}" rows="3">${offer}</textarea>
         <div class="act-row">
           <button class="b-act b-cp" onclick="copyOff(${item.id})">📋 Скопировать оффер</button>
-          <a href="https://t.me/${item.phone}" target="_blank" class="b-act b-tg">✈️ TG</a>
-          <a href="https://wa.me/${wa}" target="_blank" class="b-act b-wa">💬 WA</a>
+          ${item.phone ? `<a href="https://t.me/${item.phone}" target="_blank" class="b-act b-tg">✈️ TG</a>` : ''}
+          ${item.phone ? `<a href="https://wa.me/${wa}" target="_blank" class="b-act b-wa">💬 WA</a>` : ''}
           ${item.vk ? `<a href="${item.vk}" target="_blank" class="b-act b-vk">💙 ВК</a>` : ''}
           ${item.src ? `<a href="${item.src}" target="_blank" class="b-act b-sr">🔗 Источник</a>` : ''}
         </div>
@@ -299,20 +332,14 @@ function renderLeads() {
   }).join('');
 }
 
-function copyOff(id) {
-  const tx = document.getElementById('tx_' + id);
-  tx.select();
-  navigator.clipboard.writeText(tx.value);
-  document.getElementById('lc_' + id).style.opacity = '0.45';
-}
-
 function downloadCSV() {
+  const rowsSource = CURRENT_VIEW;
   const hdr = ["ID","Full_Name","Segment","City","Business","Mobile_Phone","VK_Profile","Source_URL","Context"];
-  const rows = LEADS.map(r => [r.id, r.name, r.seg, r.city, r.biz, r.phone, r.vk, r.src, r.ctx].map(v => `"${String(v||'').replace(/"/g,'""')}"`).join(','));
+  const rows = rowsSource.map(r => [r.id, r.name, r.seg, r.city, r.biz, r.phone, r.vk, r.src, r.ctx].map(v => `"${String(v||'').replace(/"/g,'""')}"`).join(','));
   const blob = new Blob(["\uFEFF" + hdr.join(",") + "\n" + rows.join("\n")], {type: "text/csv;charset=utf-8;"});
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "DSNA_UNIVERSAL_LEADS.csv";
+  a.download = `DSNA_SEARCH_${rowsSource.length}_${Date.now()}.csv`;
   a.click();
 }
 
